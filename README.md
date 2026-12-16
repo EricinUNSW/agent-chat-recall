@@ -1,8 +1,8 @@
 # Agent Chat Recall
 
-**“Did I ask for that, or did the AI suggest it?”**
+**Git remembers what changed. Agent Chat Recall remembers why.**
 
-[简体中文](README.zh-CN.md) · [Agent skill](SKILL.md) · [Benchmarks](BENCHMARKS.md) · MIT
+[简体中文](README.zh-CN.md) · [How we built it](#how-a-missing-question-became-a-cli) · [Agent skill](SKILL.md) · [Benchmarks](BENCHMARKS.md) · MIT
 
 Search saved conversations by speaker with a single Python file. Search returns small excerpts with local IDs. Read one original exchange only when needed. Works offline, with no pip packages, embeddings, account, server or network requests.
 
@@ -48,6 +48,20 @@ python3 recall.py read 2 --around 1
 The user search returns turn 2. The assistant search returns turn 1. Reading both shows that the assistant proposed cloud sync and the user rejected it. The subshell keeps your saved settings unchanged.
 
 The tool only records what the agent or host sends to it. It cannot see a browser, intercept a response stream, or guarantee a tool call after each reply. A pre-send draft can differ from the delivered message. A host with a post-response hook can send the finalized turn directly.
+
+## How a missing question became a CLI
+
+Partway through a long conversation, the AI could no longer see the question that started it. The person who had asked it had to find the original wording and paste it back. That got us wondering whether the agent could keep a record it could search on its own.
+
+We sketched a browser extension. Then we tried a smaller experiment. The agent wrote a reply to a file in its workspace. On the next turn, it opened the same file and appended another exchange.
+
+One prompt was enough to save a reply. Finding it thousands of turns later without rereading the whole file was the interesting part. We shelved the extension and wrote a single Python script to index conversations with SQLite.
+
+**The first real search missed.** We remembered the topic in different words. A keyword search found a later mention of the question, and reading one turn on either side brought the original back into view. That's why the CLI lets you go from a short search result to `read ID --around 1`.
+
+Then we opened a fresh shell and the results disappeared again. The database was intact. The shell had forgotten which thread to search. That discovery led to [saving the database path and thread with `init`](https://github.com/EricinUNSW/agent-chat-recall/commit/53aba3b6fb91b563f9374431a8117099f14eb532).
+
+That commit shows how we saved two settings. The conversation explains why we needed both.
 
 ## Commands
 
