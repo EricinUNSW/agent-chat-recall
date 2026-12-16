@@ -26,13 +26,15 @@ PRAGMA user_version=1;
 """
 
 
-def connect(path):
+def connect(path, create=True):
     path = Path(path).expanduser()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=10)
+    if create:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(path.resolve().as_uri() + ("?mode=rwc" if create else "?mode=rw"),
+                         uri=True, timeout=10)
     db.row_factory = sqlite3.Row
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 0:
+    if version == 0 and create:
         with db:
             db.execute("BEGIN IMMEDIATE")
             # Another writer may have finished initialization while we waited.
@@ -44,6 +46,8 @@ def connect(path):
                         db.execute(statement)
     elif version != 1:
         raise ValueError("unsupported database version")
+    if [row[1] for row in db.execute("PRAGMA table_info(turns)")] != FIELDS.split(","):
+        raise ValueError("not an agent-chat-recall archive")
     return db
 
 
@@ -186,8 +190,6 @@ def neighbors(db, thread, ident, n):
 
 def run(db, args):
     t, cmd = args.thread, args.cmd
-    if not t.strip():
-        raise ValueError("empty thread")
     if cmd == "search":
         if not 1 <= args.limit <= 100 or args.budget < 80:
             raise ValueError("limit must be 1..100 and budget at least 80")
@@ -231,12 +233,149 @@ def run(db, args):
     print(encode(result))
 
 
+def location(env, fallback):
+    root = Path(os.environ.get(env) or Path.home() / fallback).expanduser()
+    if not root.is_absolute():
+        raise ValueError(f"{env} must be absolute")
+    return root / "agent-chat-recall"
+
+
+def settings(args):
+    config = location("XDG_CONFIG_HOME", ".config") / "config.json"
+    saved = {}
+    if config.exists():
+        saved = json.loads(config.read_text(encoding="utf-8"))
+        if not (isinstance(saved, dict) and isinstance(saved.get("db"), str)
+                and Path(saved["db"]).is_absolute() and isinstance(saved.get("thread"), str)
+                and saved["thread"].strip()):
+            raise ValueError(f"invalid settings in {config}")
+    override = args.db or os.environ.get("RECALL_DB")
+    path = override or saved.get("db") or location("XDG_DATA_HOME", ".local/share") / "history.db"
+    args.db = str(Path(path).expanduser().resolve())
+    same = args.db == saved.get("db")
+    if args.thread is None:
+        args.thread = os.environ.get("RECALL_THREAD", saved["thread"] if same else "default")
+    if not args.thread.strip():
+        raise ValueError("empty thread")
+    return config, saved
+
+
+def persist(config, profile):
+    import tempfile
+
+    config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=config.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(encode(profile) + "\n")
+        os.replace(name, config)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def diagnose(db):
+    # Take a write lock, test both tables, never commit diagnostic data.
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("SQLite quick_check failed")
+        db.execute("DELETE FROM turns WHERE 0")
+        db.execute("INSERT INTO terms(terms) VALUES('integrity-check')")
+        if db.execute("SELECT (SELECT count(*) FROM turns) != (SELECT count(*) FROM terms)").fetchone()[0]:
+            raise ValueError("index count mismatch; back up the database and run reindex")
+    finally:
+        db.rollback()
+
+
+def selftest():
+    """Exercise fresh CLI processes without reading the caller's settings or data."""
+    import secrets
+    import subprocess
+    import tempfile
+
+    script = str(Path(__file__).resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "RECALL_"))}
+        env.update(HOME=tmp, USERPROFILE=tmp)
+
+        def call(*cmd, data=""):
+            proc = subprocess.run([sys.executable, "-I", "-S", script, *cmd], env=env,
+                                  cwd=tmp, input=data, capture_output=True, encoding="utf-8")
+            if proc.returncode:
+                raise ValueError(proc.stderr.strip() or "selftest subprocess failed")
+            return [json.loads(line) for line in proc.stdout.splitlines()]
+
+        key = secrets.token_hex(12)
+        turn = {"user": "探针 " + key, "assistant": "saved", "key": key}
+        call("--db", "probe.db", "--thread", "demo", "init")
+        if call("status")[0]["db"] != str((Path(tmp) / "probe.db").resolve()):
+            raise ValueError("database selection lost")
+        written = call("add", data=encode(turn))
+        if written != call("add", data=encode(turn)):
+            raise ValueError("duplicate insertion")
+        hits = call("search", "探针 " + key, "--role", "user")
+        if len(hits) != 1 or hits[0]["id"] != written[0]["id"]:
+            raise ValueError("cross-process search failed")
+        rows = call("read", str(hits[0]["id"]))
+        if (len(rows) != 1 or rows[0]["thread"] != "demo" or call("export") != rows
+                or any(rows[0][k] != v for k, v in turn.items())):
+            raise ValueError("cross-process retrieval failed")
+        copied = ("--db", "restored.db", "--thread", "demo")
+        call(*copied, "import", data=encode(rows[0]))
+        if call(*copied, "export") != rows:
+            raise ValueError("restore mismatch")
+    print(encode({"selftest": "ok", "isolated": True, "cross_process": True, "restore": True}))
+
+
+def dispatch(args):
+    if args.cmd == "selftest":
+        return selftest()
+    explicit_db = bool(args.db)
+    config, saved = settings(args)
+    profile = {"db": args.db, "thread": args.thread}
+    info = dict(profile, config=str(config), saved=saved or None, script=str(Path(__file__).resolve()))
+    exists = Path(args.db).is_file()
+    if not exists and args.cmd == "status":
+        print(encode(dict(info, exists=False)))
+        return
+    if not exists and args.db == saved.get("db") and not (args.cmd == "init" and explicit_db):
+        raise ValueError("saved database is missing; restore it or explicitly use --db PATH init")
+    create = args.cmd in ("init", "add", "import") and not (exists and args.db == saved.get("db"))
+    if not exists and not create:
+        raise ValueError("database missing; check status or run init first")
+    db = connect(args.db, create=create)
+    try:
+        if args.cmd == "threads":
+            for name, count in db.execute("SELECT thread,count(*) FROM turns GROUP BY thread ORDER BY thread"):
+                print(encode({"thread": name, "turns": count, "active": name == args.thread}))
+        elif args.cmd in ("init", "status", "doctor"):
+            if args.cmd != "status":
+                diagnose(db)
+                if os.name == "posix" and Path(args.db).stat().st_mode & 0o077:
+                    info["warning"] = "check database permissions: group or other access enabled"
+                info.update(doctor="ok", sqlite=sqlite3.sqlite_version, fts5=True,
+                            python=sys.version.split()[0])
+            if args.cmd == "init":
+                persist(config, profile)
+                info.update(saved=profile, initialized=True)
+            n = db.execute("SELECT count(*) FROM turns WHERE thread=?", (args.thread,)).fetchone()[0]
+            print(encode(dict(info, exists=True, turns=n)))
+        else:
+            run(db, args)
+    finally:
+        db.close()
+
+
 def main():
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--db", default=os.environ.get("RECALL_DB") or data / "agent-chat-recall/history.db")
-    p.add_argument("--thread", default=os.environ.get("RECALL_THREAD", "default"))
+    p.add_argument("--db", help="database path (saved only by init)")
+    p.add_argument("--thread", help="conversation label (saved only by init)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="initialize, diagnose and save the active database and thread")
+    sub.add_parser("status", help="show paths, saved defaults and active turn count")
+    sub.add_parser("threads", help="list threads with stored turns")
+    sub.add_parser("doctor", help="check database health, write access and FTS5")
+    sub.add_parser("selftest", help="test separate processes and JSONL restore in a temporary home")
     sub.add_parser("add", help="read one {user,assistant,key?} JSON object from stdin")
     sub.add_parser("import", help="read JSONL from stdin atomically; assign local IDs")
     sub.add_parser("export", help="print this thread as JSONL")
@@ -260,13 +399,10 @@ def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     try:
-        db = connect(args.db)
-        try:
-            run(db, args)
-        finally:
-            db.close()
+        dispatch(args)
     except (sqlite3.Error, OSError, ValueError) as e:
-        p.exit(1, f"recall: {e}\n")
+        hint = " (use Python with SQLite FTS5 enabled)" if "no such module: fts5" in str(e) else ""
+        p.exit(1, f"recall: {e}{hint}\\n")
 
 
 if __name__ == "__main__":

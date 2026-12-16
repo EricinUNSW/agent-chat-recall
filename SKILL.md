@@ -5,10 +5,17 @@ description: Save and retrieve conversation turns in a local SQLite archive. Use
 
 # Agent Chat Recall
 
-Run `python3 /path/to/recall.py` from this skill's directory or use its absolute path.
-Keep the same private `RECALL_DB` path and `RECALL_THREAD` label on subsequent calls.
-Use a separate database per user. Thread labels filter results but do not enforce access control.
-A new environment needs the original database or a JSONL import.
+## Bootstrap and resume
+
+Use the bundled recall.py by absolute path outside this folder. Python 3.10+ with SQLite FTS5 is sufficient. No pip packages. When asked to deploy, run these in separate processes:
+
+1. `python3 recall.py status` shows the effective paths, thread and saved defaults. If there is no saved profile or existing archive, run `python3 recall.py init` once. For an existing private archive use `python3 recall.py --db /absolute/path --thread NAME init` only when authorized to select it. If a saved file disappeared, recover the mount or backup first.
+2. `python3 recall.py doctor` checks the active database. `python3 recall.py selftest` uses disposable data and checks cross-process recall and restore. Both must exit successfully and report "ok".
+3. Re-run `python3 recall.py status`. Verify the saved database and thread match the intended ones. Report actual paths and results. Do not promise survival across sandbox resets.
+
+On later calls use `status`, then `threads` if the active thread is empty or unexpected. Only `init` persists a change. CLI flags precede the command and override environment variables, which override saved defaults. Use explicit `--db` and `--thread` on every call when multiple agents share a home. Keep each user's data separate.
+
+A new sandbox needs the original private database or a JSONL export. For a JSONL transfer inspect only the first record's thread field, import under that label into a fresh private database, verify counts with `threads`, then use `--db PATH --thread NAME init` to select it. Never silently replace an existing archive.
 
 ## Look up a prior exchange
 
@@ -19,7 +26,7 @@ A new environment needs the original database or a JSONL import.
 
 ## Record a turn
 
-When the user enables logging, append each authorized exchange with `python3 recall.py add`.
+When the user enables logging, append each authorized exchange once both visible messages are available. If there is no post-response hook, save the previous completed exchange at the start of the next turn when visible. Use `python3 recall.py add`.
 Send a JSON object on stdin using a JSON encoder, never insert chat text into shell syntax.
 Example input:
 

@@ -23,7 +23,7 @@ class RecallTest(unittest.TestCase):
                "--thread", thread, *map(str, args)]
         raw = data if isinstance(data, str) else json.dumps(data)
         p = subprocess.run(cmd, input=raw, capture_output=True, encoding="utf-8",
-                           cwd=self.dir, timeout=30)
+                           cwd=self.dir, timeout=30, env=dict(os.environ, XDG_CONFIG_HOME=str(self.dir)))
         self.assertEqual(p.returncode, 0 if ok else 1, p.stderr)
         self.assertNotIn("Traceback", p.stderr)
         return p.stdout
@@ -136,6 +136,95 @@ class RecallTest(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             db.execute("INSERT INTO terms(terms) VALUES('integrity-check')")
+
+
+class DeploymentTest(unittest.TestCase):
+    """Every CLI invocation starts in a fresh process without shell state."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "RECALL_"))}
+        self.env.update(HOME=tmp.name, USERPROFILE=tmp.name)
+
+    def call(self, *args, data="", ok=True, cwd=None, **env):
+        result = subprocess.run([sys.executable, "-I", "-S", recall.__file__, *map(str, args)],
+                                cwd=cwd or self.home, env=dict(self.env, **env), input=data,
+                                capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_blank_install_and_rerun(self):
+        info = self.call("status")[0]
+        self.assertFalse(info["exists"])
+        self.call("doctor", ok=False)
+        self.assertFalse(Path(info["db"]).exists())
+        self.assertTrue(self.call("init")[0]["initialized"])
+        self.call("add", data='{"user":"留存","assistant":"yes"}')
+        self.assertEqual(self.call("init")[0]["turns"], 1)
+        self.assertEqual(self.call("doctor")[0]["doctor"], "ok")
+        self.assertEqual(self.call("status")[0]["turns"], 1)
+        if os.name == "posix":
+            self.assertEqual(Path(info["config"]).stat().st_mode & 0o077, 0)
+
+    def test_path_scope_and_overrides(self):
+        self.call("--db", "logs with spaces/私有.db", "--thread", "alpha", "init")
+        self.call("add", data='{"user":"船","assistant":"yes"}')
+        new_cwd = self.home / "different"
+        new_cwd.mkdir()
+        self.assertEqual(self.call("search", "船", cwd=new_cwd)[0]["id"], 1)
+        self.assertEqual(self.call("status", RECALL_THREAD="beta")[0]["thread"], "beta")
+        self.assertEqual(self.call("--thread", "gamma", "status", RECALL_THREAD="beta")[0]["thread"], "gamma")
+        self.assertEqual(self.call("--db", "other.db", "status")[0]["thread"], "default")
+        self.assertEqual(self.call("status")[0]["thread"], "alpha")
+        self.call("--thread", "beta", "init")
+        self.call("add", data='{"user":"火车","assistant":"yes"}')
+        self.assertEqual(self.call("threads"), [{"thread":"alpha","turns":1,"active":False},
+                                                 {"thread":"beta","turns":1,"active":True}])
+        self.assertFalse(self.call("search", "船"))
+        self.assertTrue(self.call("--thread", "alpha", "search", "船"))
+
+    def test_missing_saved_db_fails_closed(self):
+        path = Path(self.call("init")[0]["db"])
+        path.rename(self.home / "backup.db")
+        self.assertFalse(self.call("status")[0]["exists"])
+        self.call("init", ok=False)
+        self.call("add", data='{"user":"x","assistant":""}', ok=False)
+        self.call("search", "x", ok=False)
+        self.assertFalse(path.exists())
+        self.assertTrue(self.call("--db", "backup.db", "init")[0]["exists"])
+
+    def test_xdg_and_isolated_selftest(self):
+        env = dict(XDG_CONFIG_HOME=str(self.home/"cfg"), XDG_DATA_HOME=str(self.home/"data"))
+        info = self.call("init", RECALL_THREAD="a", **env)[0]
+        self.assertTrue(Path(info["db"]).is_relative_to(self.home / "data"))
+        self.assertTrue(Path(info["config"]).is_relative_to(self.home / "cfg"))
+        self.assertEqual(self.call("selftest", RECALL_DB=info["db"], **env)[0]["selftest"], "ok")
+        self.assertEqual(self.call("threads", **env), [])
+        self.assertEqual(self.call("status", **env)[0]["thread"], "a")
+        self.assertFalse(self.call("status")[0]["exists"])
+
+    def test_doctor_and_repair(self):
+        path = self.call("init")[0]["db"]
+        self.call("add", data='{"user":"needle","assistant":""}')
+        with sqlite3.connect(path) as db:
+            db.execute("DELETE FROM terms")
+        self.call("doctor", ok=False)
+        self.call("reindex")
+        self.assertTrue(self.call("doctor")[0]["fts5"])
+        self.assertEqual(self.call("search","needle")[0]["id"], 1)
+
+    def test_failed_init_preserves_settings(self):
+        info = self.call("init")[0]
+        with sqlite3.connect(self.home / "other.db") as db:
+            db.execute("CREATE TABLE unrelated(x)")
+        self.call("--db", "other.db", "init", ok=False)
+        self.assertEqual(self.call("status")[0]["saved"], info["saved"])
+        Path(info["config"]).write_text("{}", encoding="utf-8")
+        self.call("init", ok=False)
+        self.assertEqual(Path(info["config"]).read_text(), "{}")
 
 
 if __name__ == "__main__":
