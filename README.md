@@ -1,16 +1,16 @@
 # Agent Chat Recall
 
-**Give an AI agent a searchable conversation log with a single Python file.**
+**“Did I ask for that, or did the AI suggest it?”**
 
 [简体中文](README.zh-CN.md) · [Agent skill](SKILL.md) · [Benchmarks](BENCHMARKS.md) · MIT
 
-Find the exact words a user wrote thousands of turns ago. Search returns small excerpts with local IDs. Read one original exchange only when needed. Works offline, with no pip packages, embeddings, account, server or network requests.
+Search saved conversations by speaker with a single Python file. Search returns small excerpts with local IDs. Read one original exchange only when needed. Works offline, with no pip packages, embeddings, account, server or network requests.
 
 ## Give an agent the URL
 
-> Install and verify https://github.com/EricinUNSW/agent-chat-recall for this project.
+> Read the full README at https://github.com/EricinUNSW/agent-chat-recall first. Install and verify it. Report the database path, thread and self-test result. Leave real conversation logging off for now.
 
-**Agents start here.** Read [AGENTS.md](AGENTS.md) and [SKILL.md](SKILL.md). Use a private checkout that survives restarts when available. If Git is unavailable, fetch `recall.py`, `AGENTS.md` and `SKILL.md` from this repository at the same revision using a GitHub connector or the source archive. Run the Python commands below from that folder.
+**Agents start here.** Finish this page, then read [AGENTS.md](AGENTS.md) and [SKILL.md](SKILL.md). Prefer a persistent private checkout. For TLS errors see [Git certificate troubleshooting](#git-certificate-troubleshooting). If Git is unavailable, fetch this README, `recall.py`, `AGENTS.md` and `SKILL.md` at the same revision via a GitHub connector or source archive. Run the Python commands below from that folder.
 
 ## Fresh Linux installation
 
@@ -28,21 +28,24 @@ python3 recall.py status
 
 Success means `doctor` and `selftest` each report `"ok"`, all commands exit zero, and final `status` shows `exists: true` with the saved paths and thread in effect. An empty new archive should have zero turns. Selftest writes a random bilingual turn in a private temporary home, retries it, searches and reads from separate processes, exports and restores it, then cleans up.
 
-### Try a conversation without changing the active archive
+### Try it: who suggested cloud sync?
+
+Save two synthetic turns in a temporary database, then search each speaker separately.
 
 ```sh
 (
+set -e
 demo=$(mktemp -d)
-export RECALL_DB="$demo/boat.db" RECALL_THREAD=marina
-printf '%s\n' '{"key":"demo-1","user":"What did we name the boat?","assistant":"海燕号"}' | python3 recall.py add
-python3 recall.py search boat --role user
-python3 recall.py search 海燕 --budget 400
-python3 recall.py read 1
-python3 recall.py threads
+export RECALL_DB="$demo/demo.db" RECALL_THREAD=demo
+printf '%s\n' '{"user":"How should we store drafts?","assistant":"I suggest cloud sync."}' | python3 recall.py add
+printf '%s\n' '{"user":"No cloud sync. Keep drafts local.","assistant":"Understood."}' | python3 recall.py add
+python3 recall.py search "cloud sync" --role user
+python3 recall.py search "cloud sync" --role assistant
+python3 recall.py read 2 --around 1
 )
 ```
 
-Use the ID returned by add. In the fresh demo database it is 1. The subshell confines the overrides to the example. The temporary directory holds synthetic data only.
+The user search returns turn 2. The assistant search returns turn 1. Reading both shows that the assistant proposed cloud sync and the user rejected it. The subshell keeps your saved settings unchanged.
 
 The tool only records what the agent or host sends to it. It cannot see a browser, intercept a response stream, or guarantee a tool call after each reply. A pre-send draft can differ from the delivered message. A host with a post-response hook can send the finalized turn directly.
 
@@ -90,6 +93,17 @@ python3 recall.py --db "$backup/restored.db" threads
 Set the same thread on both ends. Transfer the JSONL privately before a temporary sandbox expires. Cloning the repository transfers only code. Import assigns new database-local IDs in input order and preserves timestamps and keys. A retry with the same key and text in a thread returns the existing ID. A conflicting key fails. Unkeyed turns will duplicate on reimport. Restoring old exports can bring deleted content back.
 
 After confirming the restored data, select it with `python3 recall.py --db /private/restored.db --thread NAME init`. Never publish the archive.
+
+## Git certificate troubleshooting
+
+For `self-signed certificate in certificate chain`, check whether your host uses a trusted HTTPS proxy. Only if the host supplies a trusted CA bundle and `SSL_CERT_FILE` points to it, retry once with the command below. It leaves Git's global settings unchanged.
+
+```sh
+test -n "$SSL_CERT_FILE" && test -f "$SSL_CERT_FILE" && test -r "$SSL_CERT_FILE" &&
+git -c http.sslCAInfo="$SSL_CERT_FILE" clone https://github.com/EricinUNSW/agent-chat-recall.git
+```
+
+Keep TLS verification enabled. Never trust an unknown certificate. If this fails, use the download options above or contact the host administrator.
 
 ## Verify the full checkout
 

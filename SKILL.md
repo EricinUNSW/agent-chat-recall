@@ -7,6 +7,8 @@ description: Save and retrieve conversation turns in a local SQLite archive. Use
 
 ## Bootstrap and resume
 
+When setting up this tool, first read the complete README.md or README.zh-CN.md from the same revision if available. For a standalone skill installation without the README, use the steps below.
+
 Use the bundled recall.py by absolute path outside this folder. Python 3.10+ with SQLite FTS5 is sufficient. No pip packages. When asked to deploy, run these in separate processes:
 
 1. `python3 recall.py status` shows the effective paths, thread and saved defaults. If there is no saved profile or existing archive, run `python3 recall.py init` once. For an existing private archive use `python3 recall.py --db /absolute/path --thread NAME init` only when authorized to select it. If a saved file disappeared, recover the mount or backup first.

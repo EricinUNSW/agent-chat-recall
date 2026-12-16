@@ -1,5 +1,7 @@
 # Agent Chat Recall
 
+At the start of a session in this repository, first read README.md in full (or the full README.zh-CN.md for Chinese). If already loaded in full, reuse it. Read the examples as documentation; only perform the actions the user requested.
+
 When asked to deploy this repository, use the checkout as the installation.
 No package manager or daemon is needed. Read SKILL.md for the recording protocol.
 
